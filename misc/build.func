@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# Shared code for the ct/*.sh scripts, run on the Proxmox VE host.
+# It asks for the container settings, creates the LXC, then runs install/<app>-install.sh inside it.
+# When a ct script is run inside an existing container instead, it runs that app's update_script.
+
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/sudoPierre/homelab-scripts/main}"
+
+variables() {
+	NSAPP=$(echo "${APP,,}" | tr -d ' ')
+	var_install="${NSAPP}-install"
+}
+
+color() {
+	YW="\033[33m"
+	BL="\033[36m"
+	RD="\033[01;31m"
+	GN="\033[1;92m"
+	DGN="\033[32m"
+	CL="\033[m"
+	BOLD="\033[1m"
+	TAB="  "
+	CM="${TAB}✔️${TAB}${CL}"
+	CROSS="${TAB}✖️${TAB}${CL}"
+	INFO="${TAB}💡${TAB}${CL}"
+}
+
+SPINNER_PID=""
+spinner() {
+	local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏') i=0
+	while true; do
+		printf "\r\e[2K${TAB}%s ${YW}%s${CL}" "${frames[i++ % ${#frames[@]}]}" "$1"
+		sleep 0.1
+	done
+}
+
+stop_spinner() {
+	if [[ -n "$SPINNER_PID" ]] && kill -0 "$SPINNER_PID" 2>/dev/null; then
+		kill "$SPINNER_PID" 2>/dev/null
+		wait "$SPINNER_PID" 2>/dev/null
+	fi
+	SPINNER_PID=""
+	printf "\r\e[2K"
+}
+
+msg_info() {
+	stop_spinner
+	spinner "$1" &
+	SPINNER_PID=$!
+}
+
+msg_ok() {
+	stop_spinner
+	echo -e "${CM}${GN}$1${CL}"
+}
+
+msg_error() {
+	stop_spinner
+	echo -e "${CROSS}${RD}$1${CL}"
+}
+
+catch_errors() {
+	set -Eeuo pipefail
+	trap 'error_handler $LINENO "$BASH_COMMAND"' ERR
+	trap stop_spinner EXIT
+}
+
+error_handler() {
+	stop_spinner
+	echo -e "\n${RD}[ERROR]${CL} line ${RD}$1${CL}: command ${YW}$2${CL} failed\n"
+	exit 1
+}
+
+header_info() {
+	clear
+	cat <<'BANNER'
+    _   ______  __  ___      __  __
+   / | / / __ \/  |/  /_  __/ / / /__________ _
+  /  |/ / /_/ / /|_/ / / / / / / __/ ___/ __ `/
+ / /|  / ____/ /  / / /_/ / /_/ /_/ /  / /_/ /
+/_/ |_/_/   /_/  /_/\__,_/\__/\__/_/   \__,_/
+BANNER
+	echo
+}
+
+root_check() {
+	if [[ "$(id -u)" -ne 0 ]]; then
+		msg_error "Run this script as root."
+		exit 1
+	fi
+}
+
+pve_check() {
+	if ! command -v pveversion >/dev/null 2>&1; then
+		msg_error "This script runs on a Proxmox VE host."
+		exit 1
+	fi
+	if ! pveversion | grep -Eq "pve-manager/(8|9)\."; then
+		msg_error "Proxmox VE 8 or 9 is required (found: $(pveversion))."
+		exit 1
+	fi
+}
+
+arch_check() {
+	if [[ "$(dpkg --print-architecture)" != "amd64" ]]; then
+		msg_error "Only amd64 hosts are supported."
+		exit 1
+	fi
+}
+
+default_settings() {
+	CT_ID=$(pvesh get /cluster/nextid)
+	HN="$NSAPP"
+	CORE_COUNT="$var_cpu"
+	RAM_SIZE="$var_ram"
+	DISK_SIZE="$var_disk"
+	BRG="vmbr0"
+	NET="dhcp"
+	GATE=""
+	VLAN=""
+	echo -e "${INFO}${BOLD}Default settings${CL}"
+	echo -e "${TAB}Container ID: ${BL}${CT_ID}${CL}  Hostname: ${BL}${HN}${CL}"
+	echo -e "${TAB}CPU: ${BL}${CORE_COUNT}${CL}  RAM: ${BL}${RAM_SIZE} MiB${CL}  Disk: ${BL}${DISK_SIZE} GB${CL}"
+	echo -e "${TAB}Bridge: ${BL}${BRG}${CL}  IP: ${BL}${NET}${CL}  OS: ${BL}${var_os} ${var_version}${CL}"
+}
+
+ask() {
+	# ask <title> <question> <default>: prints the answer, fails when cancelled
+	whiptail --backtitle "Proxmox VE Helper Scripts" --title "$1" --inputbox "$2" 8 60 "$3" 3>&1 1>&2 2>&3
+}
+
+advanced_settings() {
+	CT_ID=$(ask "CONTAINER ID" "Container ID" "$(pvesh get /cluster/nextid)") || exit_script
+	if pct status "$CT_ID" >/dev/null 2>&1 || qm status "$CT_ID" >/dev/null 2>&1; then
+		msg_error "ID ${CT_ID} is already in use."
+		exit 1
+	fi
+	HN=$(ask "HOSTNAME" "Hostname" "$NSAPP") || exit_script
+	HN=$(echo "$HN" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+	CORE_COUNT=$(ask "CPU" "CPU cores" "$var_cpu") || exit_script
+	RAM_SIZE=$(ask "RAM" "RAM in MiB" "$var_ram") || exit_script
+	DISK_SIZE=$(ask "DISK" "Disk size in GB" "$var_disk") || exit_script
+	BRG=$(ask "BRIDGE" "Network bridge" "vmbr0") || exit_script
+	NET=$(ask "IP ADDRESS" "Static IPv4 in CIDR form (e.g. 192.168.1.50/24), or dhcp" "dhcp") || exit_script
+	GATE=""
+	if [[ "$NET" != "dhcp" ]]; then
+		if ! [[ "$NET" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]; then
+			msg_error "${NET} is not an IPv4 address in CIDR form."
+			exit 1
+		fi
+		GATE=$(ask "GATEWAY" "Gateway IP" "") || exit_script
+	fi
+	VLAN=$(ask "VLAN" "VLAN tag (empty for none)" "") || exit_script
+	for n in "$CORE_COUNT" "$RAM_SIZE" "$DISK_SIZE"; do
+		if ! [[ "$n" =~ ^[0-9]+$ ]]; then
+			msg_error "CPU, RAM and disk must be whole numbers."
+			exit 1
+		fi
+	done
+}
+
+exit_script() {
+	clear
+	echo -e "${CROSS}${YW}Cancelled by user.${CL}\n"
+	exit 0
+}
+
+install_script() {
+	pve_check
+	arch_check
+	root_check
+	header_info
+	if whiptail --backtitle "Proxmox VE Helper Scripts" --title "${APP} LXC" \
+		--yesno "This will create a new ${APP} LXC. Proceed?" 10 58; then :; else exit_script; fi
+	if whiptail --backtitle "Proxmox VE Helper Scripts" --title "SETTINGS" \
+		--yes-button "Default" --no-button "Advanced" \
+		--yesno "Use default settings?" 10 58; then
+		header_info
+		default_settings
+	else
+		header_info
+		advanced_settings
+	fi
+}
+
+select_storage() {
+	# select_storage <content>: prints the storage to use for that content type.
+	# Returns 1 when the user cancels, 2 when no storage fits.
+	local content=$1 list count
+	list=$(pvesm status -content "$content" | awk 'NR>1 {print $1}')
+	count=$(echo "$list" | grep -c . || true)
+	if [[ "$count" -eq 0 ]]; then
+		msg_error "No storage accepts '${content}'." >&2
+		return 2
+	elif [[ "$count" -eq 1 ]]; then
+		echo "$list"
+	else
+		local items=()
+		for s in $list; do items+=("$s" " "); done
+		whiptail --backtitle "Proxmox VE Helper Scripts" --title "STORAGE" \
+			--menu "Storage for ${content}:" 16 50 6 "${items[@]}" 3>&1 1>&2 2>&3
+	fi
+}
+
+build_container() {
+	local rc=0
+	TEMPLATE_STORAGE=$(select_storage vztmpl) || rc=$?
+	[[ $rc -eq 0 ]] && { CONTAINER_STORAGE=$(select_storage rootdir) || rc=$?; }
+	[[ $rc -eq 2 ]] && exit 1
+	[[ $rc -ne 0 ]] && exit_script
+	msg_ok "Storage: ${BL}${TEMPLATE_STORAGE}${CL}${GN} (template), ${BL}${CONTAINER_STORAGE}${CL}${GN} (container)"
+
+	msg_info "Updating the LXC template list"
+	pveam update >/dev/null
+	TEMPLATE=$(pveam available -section system | awk '{print $2}' | grep "^${var_os}-${var_version}-standard" | sort -V | tail -n 1 || true)
+	if [[ -z "$TEMPLATE" ]]; then
+		msg_error "No ${var_os} ${var_version} template found."
+		exit 1
+	fi
+	msg_ok "Template: ${BL}${TEMPLATE}${CL}"
+	if ! pveam list "$TEMPLATE_STORAGE" | grep -q "$TEMPLATE"; then
+		msg_info "Downloading ${TEMPLATE}"
+		pveam download "$TEMPLATE_STORAGE" "$TEMPLATE" >/dev/null
+		msg_ok "Downloaded ${TEMPLATE}"
+	fi
+
+	local net="name=eth0,bridge=${BRG},ip=${NET}"
+	[[ -n "$GATE" ]] && net+=",gw=${GATE}"
+	[[ -n "$VLAN" ]] && net+=",tag=${VLAN}"
+
+	msg_info "Creating LXC ${CT_ID}"
+	pct create "$CT_ID" "${TEMPLATE_STORAGE}:vztmpl/${TEMPLATE}" \
+		-hostname "$HN" \
+		-cores "$CORE_COUNT" \
+		-memory "$RAM_SIZE" \
+		-swap 512 \
+		-rootfs "${CONTAINER_STORAGE}:${DISK_SIZE}" \
+		-net0 "$net" \
+		-ostype "$var_os" \
+		-unprivileged "$var_unprivileged" \
+		-features "$var_features" \
+		-onboot 1 \
+		-tags "$var_tags" \
+		-cmode console >/dev/null
+	msg_ok "Created LXC ${CT_ID}"
+
+	msg_info "Starting LXC ${CT_ID}"
+	pct start "$CT_ID"
+	for _ in $(seq 1 30); do
+		IP=$(pct exec "$CT_ID" -- hostname -I 2>/dev/null | awk '{print $1}' || true)
+		[[ -n "$IP" ]] && break
+		sleep 2
+	done
+	if [[ -z "${IP:-}" ]]; then
+		msg_error "LXC ${CT_ID} got no IP address."
+		exit 1
+	fi
+	msg_ok "Started LXC ${CT_ID} (${IP})"
+
+	# The install script and its helpers run inside the container
+	stop_spinner
+	pct exec "$CT_ID" -- env \
+		FUNCTIONS="$(curl -fsSL "${REPO_RAW}/misc/install.func")" \
+		REPO_RAW="$REPO_RAW" APP="$APP" NSAPP="$NSAPP" \
+		bash -c "$(curl -fsSL "${REPO_RAW}/install/${var_install}.sh")"
+}
+
+description() {
+	pct set "$CT_ID" -description "$(
+		cat <<DESC
+<div align='center'>
+<h2>${APP} LXC</h2>
+<p>Created with <a href='https://github.com/sudoPierre/homelab-scripts'>homelab-scripts</a></p>
+<p>Update: run <code>update</code> in the container console</p>
+</div>
+DESC
+	)" >/dev/null
+}
+
+start() {
+	if command -v pveversion >/dev/null 2>&1; then
+		install_script
+	elif [[ -d "/opt/${NSAPP}" ]]; then
+		# Run inside an existing container (the "update" command): update the app
+		update_script
+		exit 0
+	else
+		msg_error "Run this script on a Proxmox VE host, or inside a ${APP} container to update it."
+		exit 1
+	fi
+}

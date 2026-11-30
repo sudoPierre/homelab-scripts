@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Shared code for install/*.sh, run inside the new container. build.func passes it in $FUNCTIONS.
+
+color() {
+	YW="\033[33m"
+	BL="\033[36m"
+	RD="\033[01;31m"
+	GN="\033[1;92m"
+	CL="\033[m"
+	TAB="  "
+	CM="${TAB}✔️${TAB}${CL}"
+	CROSS="${TAB}✖️${TAB}${CL}"
+}
+
+SPINNER_PID=""
+spinner() {
+	local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏') i=0
+	while true; do
+		printf "\r\e[2K${TAB}%s ${YW}%s${CL}" "${frames[i++ % ${#frames[@]}]}" "$1"
+		sleep 0.1
+	done
+}
+
+stop_spinner() {
+	if [[ -n "$SPINNER_PID" ]] && kill -0 "$SPINNER_PID" 2>/dev/null; then
+		kill "$SPINNER_PID" 2>/dev/null
+		wait "$SPINNER_PID" 2>/dev/null
+	fi
+	SPINNER_PID=""
+	printf "\r\e[2K"
+}
+
+msg_info() {
+	stop_spinner
+	spinner "$1" &
+	SPINNER_PID=$!
+}
+
+msg_ok() {
+	stop_spinner
+	echo -e "${CM}${GN}$1${CL}"
+}
+
+msg_error() {
+	stop_spinner
+	echo -e "${CROSS}${RD}$1${CL}"
+}
+
+# Command output goes to a log, shown only when something fails
+LOG=/var/log/homelab-install.log
+STD=">>${LOG} 2>&1"
+
+catch_errors() {
+	set -Eeuo pipefail
+	trap 'error_handler $LINENO "$BASH_COMMAND"' ERR
+	trap stop_spinner EXIT
+}
+
+error_handler() {
+	stop_spinner
+	echo -e "\n${RD}[ERROR]${CL} line ${RD}$1${CL}: command ${YW}$2${CL} failed"
+	echo -e "Last lines of ${LOG}:\n"
+	tail -n 20 "$LOG" 2>/dev/null || true
+	exit 1
+}
+
+setting_up_container() {
+	msg_info "Setting up the container"
+	for _ in $(seq 1 20); do
+		hostname -I 2>/dev/null | grep -q . && break
+		sleep 1
+	done
+	rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
+	systemctl disable -q --now systemd-networkd-wait-online.service 2>/dev/null || true
+	msg_ok "Set up the container"
+}
+
+network_check() {
+	msg_info "Checking the internet connection"
+	if ! getent hosts github.com >/dev/null; then
+		msg_error "No DNS resolution: check the container's network."
+		exit 1
+	fi
+	msg_ok "Internet connection OK"
+}
+
+update_os() {
+	msg_info "Updating the container OS"
+	eval "apt-get update $STD"
+	eval "DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold -y dist-upgrade $STD"
+	msg_ok "Updated the container OS"
+}
+
+motd_ssh() {
+	cat >/etc/profile.d/00_homelab-details.sh <<MOTD
+echo -e ""
+echo -e "${BL}${APP} LXC${CL}"
+echo -e "${YW} IP: ${GN}\$(hostname -I | awk '{print \$1}')${CL}"
+echo -e "${YW} Update: ${GN}update${CL}"
+echo -e ""
+MOTD
+	chmod +x /etc/profile.d/00_homelab-details.sh
+}
+
+customize() {
+	# Root logs in on the Proxmox console without a password, as the container has none
+	mkdir -p /etc/systemd/system/container-getty@1.service.d
+	cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<'GETTY'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 $TERM
+GETTY
+	systemctl daemon-reload
+	systemctl restart "container-getty@1.service" 2>/dev/null || true
+	# "update" runs the app's ct script, which updates the app when run inside its container
+	echo "bash -c \"\$(curl -fsSL ${REPO_RAW}/ct/${NSAPP}.sh)\"" >/usr/bin/update
+	chmod +x /usr/bin/update
+}
+
+cleanup_lxc() {
+	msg_info "Cleaning up"
+	eval "apt-get -y autoremove $STD"
+	eval "apt-get -y autoclean $STD"
+	msg_ok "Cleaned up"
+}
