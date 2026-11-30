@@ -24,7 +24,8 @@ spinner() {
 stop_spinner() {
 	if [[ -n "$SPINNER_PID" ]] && kill -0 "$SPINNER_PID" 2>/dev/null; then
 		kill "$SPINNER_PID" 2>/dev/null
-		wait "$SPINNER_PID" 2>/dev/null
+		# A killed spinner makes wait return 143, which is expected
+		wait "$SPINNER_PID" 2>/dev/null || true
 	fi
 	SPINNER_PID=""
 	printf "\r\e[2K"
