@@ -20,13 +20,13 @@ prints its address. Inside the container, `update` updates the app.
 Nginx Proxy Manager with an MCP server. Defaults: 2 CPU, 2 GiB RAM, 12 GB disk.
 
 - The container runs Docker (`nesting=1,keyctl=1`). NPMultra has no published image, so the
-  container builds it from the `prod` branch: the first install and each update take a few minutes.
+  container builds it from the `main` branch: the first install and each update take a few minutes.
 - Open `http://<container IP>:81` to create the first admin account. Ports 80 and 443 serve the
   proxied sites.
 - Data lives in `/opt/npmultra/data` and `/opt/npmultra/letsencrypt`, kept across updates. Settings
   (time zone, `MCP_*` variables) are in `/opt/npmultra/docker-compose.yml`.
 - The MCP server stays off until it is turned on from the MCP Server page.
-- `update` rebuilds from the latest `prod`; the running proxy keeps serving until the new image is
+- `update` rebuilds from the latest `main`; the running proxy keeps serving until the new image is
   ready. `NPMULTRA_BRANCH=develop update` builds another branch.
 - Build log: `/var/log/npmultra-build.log`.
 

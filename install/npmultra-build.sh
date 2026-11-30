@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds and (re)starts NPMultra inside its container. Used by the install and by "update".
-# NPMULTRA_BRANCH picks another branch of https://github.com/sudoPierre/NPMultra (default: prod).
+# NPMULTRA_BRANCH picks another branch of https://github.com/sudoPierre/NPMultra (default: main).
 
 set -Eeuo pipefail
 
 REPO="https://github.com/sudoPierre/NPMultra.git"
-BRANCH="${NPMULTRA_BRANCH:-prod}"
+BRANCH="${NPMULTRA_BRANCH:-main}"
 DIR="${NPMULTRA_DIR:-/opt/npmultra}"
 SRC="${DIR}/src"
 LOG="${NPMULTRA_LOG:-/var/log/npmultra-build.log}"

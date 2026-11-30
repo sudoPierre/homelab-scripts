@@ -27,7 +27,7 @@ update_script() {
 		msg_error "No ${APP} installation found."
 		exit 1
 	fi
-	echo -e "${INFO}Rebuilding ${APP} from the ${BL}${NPMULTRA_BRANCH:-prod}${CL} branch. The proxy keeps running until the new image is ready."
+	echo -e "${INFO}Rebuilding ${APP} from the ${BL}${NPMULTRA_BRANCH:-main}${CL} branch. The proxy keeps running until the new image is ready."
 	bash -c "$(curl -fsSL "${REPO_RAW}/install/npmultra-build.sh")"
 	msg_ok "Updated ${APP} to $(cat /opt/npmultra/version)"
 }
