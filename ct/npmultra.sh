@@ -3,7 +3,13 @@
 # On a Proxmox VE host:  bash -c "$(curl -fsSL https://raw.githubusercontent.com/sudoPierre/homelab-scripts/main/ct/npmultra.sh)"
 # Inside the container:  update
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/sudoPierre/homelab-scripts/main}"
+# Files are fetched from main's latest commit: raw.githubusercontent.com caches a branch for up to
+# 5 minutes, which could mix files from before and after a push
+if [[ -z "${REPO_RAW:-}" ]]; then
+	REPO_SHA=$(curl -fsSL -H "Accept: application/vnd.github.sha" \
+		https://api.github.com/repos/sudoPierre/homelab-scripts/commits/main 2>/dev/null || true)
+	REPO_RAW="https://raw.githubusercontent.com/sudoPierre/homelab-scripts/${REPO_SHA:-main}"
+fi
 source <(curl -fsSL "${REPO_RAW}/misc/build.func")
 
 APP="NPMultra"

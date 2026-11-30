@@ -125,7 +125,8 @@ GETTY
 
 customize() {
 	# "update" runs the app's ct script, which updates the app when run inside its container
-	echo "bash -c \"\$(curl -fsSL ${REPO_RAW}/ct/${NSAPP}.sh)\"" >/usr/bin/update
+	# It follows main, not the commit this install was made from
+	echo "bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/sudoPierre/homelab-scripts/main/ct/${NSAPP}.sh)\"" >/usr/bin/update
 	chmod +x /usr/bin/update
 }
 
