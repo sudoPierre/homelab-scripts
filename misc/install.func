@@ -73,6 +73,8 @@ setting_up_container() {
 	done
 	rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
 	systemctl disable -q --now systemd-networkd-wait-online.service 2>/dev/null || true
+	# Set first, so the console works without a password even if the install fails
+	console_autologin
 	msg_ok "Set up the container"
 }
 
@@ -103,16 +105,25 @@ MOTD
 	chmod +x /etc/profile.d/00_homelab-details.sh
 }
 
-customize() {
-	# Root logs in on the Proxmox console without a password, as the container has none
-	mkdir -p /etc/systemd/system/container-getty@1.service.d
+console_autologin() {
+	# The container has no root password: root logs in on the Proxmox console without one.
+	# tty1 is the console in the default "tty" mode, /dev/console in the "console" mode.
+	mkdir -p /etc/systemd/system/container-getty@1.service.d /etc/systemd/system/console-getty.service.d
 	cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<'GETTY'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 $TERM
 GETTY
+	cat >/etc/systemd/system/console-getty.service.d/override.conf <<'GETTY'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud console 115200,38400,9600 $TERM
+GETTY
 	systemctl daemon-reload
-	systemctl restart "container-getty@1.service" 2>/dev/null || true
+	systemctl try-restart container-getty@1.service console-getty.service 2>/dev/null || true
+}
+
+customize() {
 	# "update" runs the app's ct script, which updates the app when run inside its container
 	echo "bash -c \"\$(curl -fsSL ${REPO_RAW}/ct/${NSAPP}.sh)\"" >/usr/bin/update
 	chmod +x /usr/bin/update

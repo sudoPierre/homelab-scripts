@@ -13,7 +13,8 @@ Run on the Proxmox VE host shell, as root:
 
 The script asks whether to use the default settings or to choose them (ID, hostname, CPU, RAM, disk,
 bridge, static IP or DHCP, VLAN), creates an unprivileged Debian 12 LXC, installs the app in it and
-prints its address. Inside the container, `update` updates the app.
+prints its address. The container has no root password: its console in the Proxmox UI opens
+logged in as root. Inside the container, `update` updates the app.
 
 ### NPMultra
 

@@ -240,8 +240,7 @@ build_container() {
 		-unprivileged "$var_unprivileged" \
 		-features "$var_features" \
 		-onboot 1 \
-		-tags "$var_tags" \
-		-cmode console >/dev/null
+		-tags "$var_tags" >/dev/null
 	msg_ok "Created LXC ${CT_ID}"
 
 	msg_info "Starting LXC ${CT_ID}"
